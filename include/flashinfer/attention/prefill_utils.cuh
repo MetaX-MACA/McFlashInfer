@@ -1457,7 +1457,7 @@ __device__ __forceinline__ void logits_mask(
   }
 }
 
-template <typename KTraits>
+template <typename KTraits, bool ALL_MASKED_POSSIBLE = true>
 __device__ __forceinline__ void update_mdo_states(
     typename KTraits::AttentionVariant variant,
     typename KTraits::DTypeQKAccum (*s_frag)[KTraits::NUM_MMA_KV][4],
@@ -1481,6 +1481,19 @@ __device__ __forceinline__ void update_mdo_states(
       m[mma_q] = max(m[mma_q], math::shfl_xor_sync(m[mma_q], 32));
       m[mma_q] = max(m[mma_q], math::shfl_xor_sync(m[mma_q], 16));
 
+      if constexpr (ALL_MASKED_POSSIBLE) {
+        if (m[mma_q] == DTypeQKAccum(-math::inf)) {
+#pragma unroll
+          for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV; ++mma_kv) {
+            s_frag[mma_q][mma_kv][0] = 0.f;
+            s_frag[mma_q][mma_kv][1] = 0.f;
+            s_frag[mma_q][mma_kv][2] = 0.f;
+            s_frag[mma_q][mma_kv][3] = 0.f;
+          }
+          continue;
+        }
+      }
+
       float o_scale = math::ptx_exp2(m_prev * sm_scale - m[mma_q] * sm_scale);
       d[mma_q] *= o_scale;
       auto m_scale = m[mma_q] * sm_scale * -1;
@@ -1503,7 +1516,24 @@ __device__ __forceinline__ void update_mdo_states(
   }
 }
 
-template <typename KTraits, bool LDS_TRANS_ENABLE = false, bool USE_LDGBSM = false>
+template <typename DTypeKV>
+__device__ __forceinline__ uint32_t sanitize_packed_nonfinite_b32(uint32_t w) {
+  static_assert(sizeof(DTypeKV) == 2);
+  constexpr uint32_t exp_lo = std::is_same_v<DTypeKV, half> ? 0x00007c00u : 0x00007f80u;
+  constexpr uint32_t exp_hi = exp_lo << 16;
+  const uint32_t keep_lo = ((w & exp_lo) == exp_lo) ? 0x00000000u : 0x0000ffffu;
+  const uint32_t keep_hi = ((w & exp_hi) == exp_hi) ? 0x00000000u : 0xffff0000u;
+  return w & (keep_lo | keep_hi);
+}
+
+template <typename DTypeKV>
+__device__ __forceinline__ void sanitize_packed_nonfinite_64b(uint32_t frag[2]) {
+  frag[0] = sanitize_packed_nonfinite_b32<DTypeKV>(frag[0]);
+  frag[1] = sanitize_packed_nonfinite_b32<DTypeKV>(frag[1]);
+}
+
+template <typename KTraits, bool LDS_TRANS_ENABLE = false, bool USE_LDGBSM = false,
+          bool SANITIZE_NONFINITE_V = true>
 __device__ __forceinline__ void compute_sfm_v(
     smem_t<KTraits::SWIZZLE_MODE_KV>* v_smem, uint32_t* v_smem_offset_r,
     typename KTraits::DTypeQKAccum (*s_frag)[KTraits::NUM_MMA_KV][4],
@@ -1542,6 +1572,9 @@ __device__ __forceinline__ void compute_sfm_v(
 #pragma unroll
         for (uint32_t i = 0; i < 4; ++i) {
           v_smem->load_64b_trans(v_smem_offset_r[i], b_frag[i]);
+          if constexpr (SANITIZE_NONFINITE_V) {
+            sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(b_frag[i]);
+          }
         }
 
 #pragma unroll
@@ -1580,6 +1613,9 @@ __device__ __forceinline__ void compute_sfm_v(
 #pragma unroll
         for (uint32_t i = 0; i < 4; ++i) {
           v_smem->load_64b_trans(v_smem_offset_r[i], b_frag[i]);
+          if constexpr (SANITIZE_NONFINITE_V) {
+            sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(b_frag[i]);
+          }
         }
 
 #pragma unroll
@@ -1620,6 +1656,9 @@ __device__ __forceinline__ void compute_sfm_v(
 #pragma unroll
         for (uint32_t c = 0; c < 4; ++c) {
           v_smem->load_64b(*v_smem_offset_r + 16 * c, v_frag);
+          if constexpr (SANITIZE_NONFINITE_V) {
+            sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(v_frag);
+          }
 #pragma unroll
           for (uint32_t mma_q = 0; mma_q < KTraits::NUM_MMA_Q; ++mma_q) {
             mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeQ>(
@@ -1636,7 +1675,7 @@ __device__ __forceinline__ void compute_sfm_v(
   }
 }
 
-template <typename KTraits>
+template <typename KTraits, bool SANITIZE_NONFINITE_V = true>
 __device__ __forceinline__ void compute_sfm_v(
     uint64_t* (*v_smem_ptr_r)[KTraits::NUM_MMA_D_VO / 4][4],
     typename KTraits::DTypeQKAccum (*s_frag)[KTraits::NUM_MMA_KV][4],
@@ -1675,6 +1714,9 @@ __device__ __forceinline__ void compute_sfm_v(
 #pragma unroll
       for (uint32_t c = 0; c < 4; ++c) {
         smem_load_64b(v_smem_ptr_r[mma_kv][mma_d][c], v_frag);
+        if constexpr (SANITIZE_NONFINITE_V) {
+          sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(v_frag);
+        }
 #pragma unroll
         for (uint32_t mma_q = 0; mma_q < KTraits::NUM_MMA_Q; ++mma_q) {
           mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeQ>(
@@ -1685,7 +1727,7 @@ __device__ __forceinline__ void compute_sfm_v(
   }
 }
 
-template <typename KTraits>
+template <typename KTraits, bool SANITIZE_NONFINITE_V = true>
 __device__ __forceinline__ void compute_sfm_v_with_perm(
     smem_t<KTraits::SWIZZLE_MODE_KV>* v_smem, uint32_t* v_smem_offset_r,
     typename KTraits::DTypeQKAccum (*s_frag)[KTraits::NUM_MMA_KV][4],
@@ -1728,6 +1770,12 @@ __device__ __forceinline__ void compute_sfm_v_with_perm(
             v_smem->template advance_offset_by_row<1, UPCAST_STRIDE_V_64B>(*v_smem_offset_r);
       }
       permute_64bx4(v_frag, b_frag);
+      if constexpr (SANITIZE_NONFINITE_V) {
+#pragma unroll
+        for (uint32_t i = 0; i < 4; ++i) {
+          sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(b_frag[i]);
+        }
+      }
 #pragma unroll
       for (uint32_t mma_q = 0; mma_q < KTraits::NUM_MMA_Q; ++mma_q) {
         mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeQ>(
@@ -1749,7 +1797,7 @@ __device__ __forceinline__ void compute_sfm_v_with_perm(
 }
 
 // for prefetch lds_v
-template <typename KTraits>
+template <typename KTraits, bool SANITIZE_NONFINITE_V = true>
 __device__ __forceinline__ void compute_sfm_v_with_perm(
     typename KTraits::DTypeQKAccum (*s_frag)[KTraits::NUM_MMA_KV][4],
     float (*o_frag)[KTraits::NUM_MMA_D_VO][4], float* d,
@@ -1786,6 +1834,12 @@ __device__ __forceinline__ void compute_sfm_v_with_perm(
     for (uint32_t mma_d = 0; mma_d < KTraits::NUM_MMA_D_VO / 4; ++mma_d) {
       uint32_t b_frag[4][2];
       permute_64bx4(v_frag[mma_kv][mma_d], b_frag);
+      if constexpr (SANITIZE_NONFINITE_V) {
+#pragma unroll
+        for (uint32_t i = 0; i < 4; ++i) {
+          sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(b_frag[i]);
+        }
+      }
 #pragma unroll
       for (uint32_t mma_q = 0; mma_q < KTraits::NUM_MMA_Q; ++mma_q) {
         mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeQ>(

@@ -524,6 +524,16 @@ __device__ __forceinline__ void update_mdo_states_(typename KTraits::SharedStora
     // reduce two warpgroups local_max
     m[0] = max(smem_storage->m_wg[0][warp_idx_in_wg * 16 + lane_idx % 16],
                smem_storage->m_wg[1][warp_idx_in_wg * 16 + lane_idx % 16]);
+    if (m[0] == DTypeQKAccum(-math::inf)) {
+#pragma unroll
+      for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV / 2; ++mma_kv) {
+        s_frag[mma_kv][0] = 0.f;
+        s_frag[mma_kv][1] = 0.f;
+        s_frag[mma_kv][2] = 0.f;
+        s_frag[mma_kv][3] = 0.f;
+      }
+      return;
+    }
     float o_scale = math::ptx_exp2(m_prev * sm_scale - m[0] * sm_scale);
     d[0] *= o_scale;
 #pragma unroll
@@ -551,6 +561,17 @@ __device__ __forceinline__ void update_mdo_states_(typename KTraits::SharedStora
     }
     m[0] = max(m[0], math::shfl_xor_sync(m[0], 32));
     m[0] = max(m[0], math::shfl_xor_sync(m[0], 16));
+
+    if (m[0] == DTypeQKAccum(-math::inf)) {
+#pragma unroll
+      for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV; ++mma_kv) {
+        s_frag[mma_kv][0] = 0.f;
+        s_frag[mma_kv][1] = 0.f;
+        s_frag[mma_kv][2] = 0.f;
+        s_frag[mma_kv][3] = 0.f;
+      }
+      return;
+    }
 
     float o_scale = math::ptx_exp2(m_prev * sm_scale - m[0] * sm_scale);
     d[0] *= o_scale;

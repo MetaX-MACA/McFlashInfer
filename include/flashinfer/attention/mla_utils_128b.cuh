@@ -462,6 +462,7 @@ __device__ __forceinline__ void compute_mla_pv(
         for (uint32_t mma_d = 0; mma_d < NUM_MMA_D_CKV / 2; ++mma_d) {
           uint32_t v_frag[2];
           ckv_smem.load_64b_trans(ckv_smem_offset_r[mma_kv][mma_d], v_frag);
+          sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(v_frag);
           mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeKV>(o_frag[mma_d],
                                                                                p_frag, v_frag);
         }
@@ -494,6 +495,7 @@ __device__ __forceinline__ void compute_mla_pv(
           permute_128bx4(v_frag, perm_v, group);
 #pragma unroll
           for (uint32_t i = 0; i < 4; i++) {
+            sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(perm_v[i]);
             mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeKV>(
                 o_frag[i + group * 4 + mma_d * 8], (uint32_t*)p_f16[mma_kv], perm_v[i]);
           }
@@ -551,6 +553,7 @@ __device__ __forceinline__ void compute_mla_pv(typename KTraits::SharedStorage* 
           }
 
           ckv_smem.load_64b_trans(ckv_smem_offset_r, v_frag);
+          sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(v_frag);
           mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeKV>(o_frag[mma_d],
                                                                                p_frag, v_frag);
         }
@@ -572,6 +575,7 @@ __device__ __forceinline__ void compute_mla_pv(typename KTraits::SharedStorage* 
             permute_128bx4(v_frag, perm_v, group);
 #pragma unroll
             for (uint32_t i = 0; i < 4; i++) {
+              sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(perm_v[i]);
               mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeKV>(
                   o_frag[i + group * 4 + mma_d * 8], p_frag, perm_v[i]);
             }
@@ -606,6 +610,7 @@ __device__ __forceinline__ void compute_mla_pv(typename KTraits::SharedStorage* 
           permute_128bx4(v_frag, perm_v, group);
 #pragma unroll
           for (uint32_t i = 0; i < 4; i++) {
+            sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(perm_v[i]);
             mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeKV>(
                 o_frag[i + group * 4 + mma_d * 8], (uint32_t*)p_f16[mma_kv], perm_v[i]);
           }
