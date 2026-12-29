@@ -347,6 +347,7 @@ __device__ __forceinline__ void compute_mla_pv(typename KTraits::SharedStorage* 
       permute_64bx4(v_frag, perm_v);
 #pragma unroll
       for (uint32_t i = 0; i < 4; i++) {
+        sanitize_packed_nonfinite_64b<typename KTraits::DTypeKV>(perm_v[i]);
         mma::mma_sync_m16n16k16_row_col_f16f16f32<typename KTraits::DTypeKV>(o_frag[i + mma_d * 4],
                                                                              p_frag, perm_v[i]);
       }

@@ -153,11 +153,13 @@ __device__ __forceinline__ void batch_prefill_with_ragged_kv_cache_kernel_xc1000
 
   const uint32_t mask_iteration =
       (MASK_MODE == MaskMode::kCausal
-           ? min(chunk_size,
-                 sub_if_greater_or_zero(kv_len + (qo_tile_idx * CTA_TILE_Q) / group_size - qo_len,
-                                        chunk_start))
-           : chunk_size) /
-      CTA_TILE_KV;
+           ? ((window_iteration > 0)
+                  ? 0
+                  : min(chunk_size, sub_if_greater_or_zero(
+                                        kv_len + (qo_tile_idx * CTA_TILE_Q) / group_size - qo_len,
+                                        chunk_start)) /
+                        CTA_TILE_KV)
+           : (MASK_MODE == MaskMode::kCustom ? 0 : chunk_size / CTA_TILE_KV));
 
   smem_t<SWIZZLE_MODE_KV> k_smem(smem_storage.k_smem), v_smem(smem_storage.v_smem);
 
@@ -283,12 +285,12 @@ __device__ __forceinline__ void batch_prefill_with_ragged_kv_cache_kernel_xc1000
       lds_k<KTraits>(&k_smem, &k_smem_offset_r, k_r_frag);
 
       // compute m,d states in online softmax
-      update_mdo_states<KTraits>(variant, s_frag, o_frag, m, d);
+      update_mdo_states<KTraits, false>(variant, s_frag, o_frag, m, d);
 
       produce_k_r<KTraits>(&k_ptr, k_stride_n, (iter + 2) * CTA_TILE_KV, chunk_size, k_frag);
 
       // compute sfm*v
-      compute_sfm_v_with_perm<KTraits>(s_frag, o_frag, d, v_r_frag);
+      compute_sfm_v_with_perm<KTraits, false>(s_frag, o_frag, d, v_r_frag);
 
       produce_v_w_(v_smem, &v_smem_offset_w, v_frag);
     }
@@ -574,11 +576,13 @@ __device__ __forceinline__ void batch_prefill_with_ragged_kv_cache_kernel_xc1000
 
   const uint32_t mask_iteration =
       (MASK_MODE == MaskMode::kCausal
-           ? min(chunk_size,
-                 sub_if_greater_or_zero(kv_len + (qo_tile_idx * CTA_TILE_Q) / group_size - qo_len,
-                                        chunk_start))
-           : chunk_size) /
-      CTA_TILE_KV;
+           ? ((window_iteration > 0)
+                  ? 0
+                  : min(chunk_size, sub_if_greater_or_zero(
+                                        kv_len + (qo_tile_idx * CTA_TILE_Q) / group_size - qo_len,
+                                        chunk_start)) /
+                        CTA_TILE_KV)
+           : (MASK_MODE == MaskMode::kCustom ? 0 : chunk_size / CTA_TILE_KV));
 
   smem_t<SWIZZLE_MODE_KV> k_smem(smem_storage.k_smem), v_smem(smem_storage.v_smem);
 
@@ -702,10 +706,10 @@ __device__ __forceinline__ void batch_prefill_with_ragged_kv_cache_kernel_xc1000
         kv_len, group_size, s_frag, kv_head_idx);
 
     // compute m,d states in online softmax
-    update_mdo_states<KTraits>(variant, s_frag, o_frag, m, d);
+    update_mdo_states<KTraits, false>(variant, s_frag, o_frag, m, d);
 
     // compute sfm*v
-    compute_sfm_v_(v_smem_ptr_r, s_frag, o_frag, d);
+    compute_sfm_v<KTraits, false>(v_smem_ptr_r, s_frag, o_frag, d);
   }
 
 #pragma unroll 1
@@ -967,11 +971,13 @@ __device__ __forceinline__ void batch_prefill_with_paged_kv_cache_kernel_xc1000(
 
   const uint32_t mask_iteration =
       (MASK_MODE == MaskMode::kCausal
-           ? min(chunk_size,
-                 sub_if_greater_or_zero(kv_len + (qo_tile_idx * CTA_TILE_Q) / group_size - qo_len,
-                                        chunk_start))
-           : chunk_size) /
-      CTA_TILE_KV;
+           ? ((window_iteration > 0)
+                  ? 0
+                  : min(chunk_size, sub_if_greater_or_zero(
+                                        kv_len + (qo_tile_idx * CTA_TILE_Q) / group_size - qo_len,
+                                        chunk_start)) /
+                        CTA_TILE_KV)
+           : (MASK_MODE == MaskMode::kCustom ? 0 : chunk_size / CTA_TILE_KV));
 
 #pragma unroll 1
   for (uint32_t iter = 0; iter < num_iterations; ++iter) {

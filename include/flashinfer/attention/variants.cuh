@@ -65,6 +65,8 @@ struct DefaultAttention : AttentionVariantBase {
     }
     if constexpr (use_sliding_window) {
       window_left = (params.window_left >= 0) ? params.window_left : kv_len;
+    } else {
+      window_left = kv_len;
     }
   }
 
